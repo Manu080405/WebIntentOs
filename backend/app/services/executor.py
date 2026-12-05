@@ -347,6 +347,7 @@ def execute_tool(
     tool_name: str,
     parameters: dict | None = None,
 ) -> Any:
+
     # Registry check: the tool must be registered.
     if tool_name not in TOOL_REGISTRY:
         raise ValueError(f"Unknown or unauthorized tool: {tool_name}")

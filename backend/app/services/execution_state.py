@@ -136,6 +136,7 @@ def claim_execution(
                 execution_id=execution.id,
                 step_number=step["step"],
                 tool_name=step["tool"],
+                dependencies=step.get("depends_on", []),
                 status="pending",
                 input_data=step["parameters"],
                 output_data=None,

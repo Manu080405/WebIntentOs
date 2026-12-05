@@ -2,15 +2,25 @@
 const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api/v1";
 
 async function request(endpoint, options = {}) {
+  const { headers = {}, ...rest } = options;
+
   const response = await fetch(`${API_URL}${endpoint}`, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
+    ...rest,
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
   });
 
   const data = await response.json();
 
   if (!response.ok) {
-    throw new Error(data.detail || "Something went wrong");
+    const detail = data.detail;
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : JSON.stringify(detail || "Something went wrong")
+    );
   }
 
   return data;
@@ -26,8 +36,13 @@ export const api = {
   approveWorkflow: (id) =>
     request(`/workflows/${id}/approve`, { method: "POST" }),
 
-  executeWorkflow: (id) =>
-    request(`/executions/${id}/run`, { method: "POST" }),
+  executeWorkflow: (id, idempotencyKey) =>
+    request(`/executions/${id}/run`, {
+      method: "POST",
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+      },
+    }),
 
   getExecution: (id) =>
     request(`/executions/${id}`),

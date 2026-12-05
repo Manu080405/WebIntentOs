@@ -15,6 +15,7 @@ const examples = [
 export default function Workspace() {
   const [objective, setObjective] = useState("");
   const [workflow, setWorkflow] = useState(null);
+  const [executionIdempotencyKey, setExecutionIdempotencyKey] = useState(null);
   const [execution, setExecution] = useState(null);
   const [loading, setLoading] = useState("");
   const [error, setError] = useState("");
@@ -26,6 +27,7 @@ export default function Workspace() {
     setError("");
     setWorkflow(null);
     setExecution(null);
+    setExecutionIdempotencyKey(null);
 
     try {
       const result = await api.submitIntent(objective);
@@ -55,8 +57,17 @@ export default function Workspace() {
     setLoading("executing");
     setError("");
 
+    // Reuse the same key if the previous request needs retrying.
+    const key = executionIdempotencyKey || crypto.randomUUID();
+
+    setExecutionIdempotencyKey(key);
+
     try {
-      const result = await api.executeWorkflow(workflow.workflow_id);
+      const result = await api.executeWorkflow(
+        workflow.workflow_id,
+        key
+      );
+
       setExecution(result);
       setWorkflow(old => ({ ...old, status: result.status }));
     } catch (err) {
@@ -65,7 +76,6 @@ export default function Workspace() {
       setLoading("");
     }
   };
-
   const busy = Boolean(loading);
 
   return (

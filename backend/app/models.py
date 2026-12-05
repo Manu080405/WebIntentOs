@@ -115,6 +115,12 @@ class WorkflowStep(Base):
     )
 
     step_number = Column(Integer, nullable=False)
+    dependencies = Column(
+    JSON,
+    nullable=False,
+    default=list,
+    server_default="[]",
+)
     tool_name = Column(String, nullable=False)
 
     status = Column(String, default="pending", nullable=False)
