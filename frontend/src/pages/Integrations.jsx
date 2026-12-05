@@ -1,11 +1,11 @@
 
-import { CreditCard, FileSpreadsheet, MessageSquare, Github, Lock, ArrowUpRight } from "lucide-react";
+import { CreditCard, FileSpreadsheet, MessageSquare, GitBranch, Lock, ArrowUpRight } from "lucide-react";
 
 const integrations = [
   { name: "Payment Operations", description: "Analyze synthetic payment transactions.", icon: CreditCard, status: "Available", category: "DEMO TOOL" },
   { name: "Report Generation", description: "Generate structured business reports.", icon: FileSpreadsheet, status: "Available", category: "DEMO TOOL" },
   { name: "Slack", description: "Send workflow notifications.", icon: MessageSquare, status: "Planned", category: "FUTURE INTEGRATION" },
-  { name: "GitHub", description: "Manage development workflows.", icon: Github, status: "Planned", category: "FUTURE INTEGRATION" },
+  { name: "GitHub", description: "Manage development workflows.", icon: GitBranch, status: "Planned", category: "FUTURE INTEGRATION" },
 ];
 
 export default function Integrations() {

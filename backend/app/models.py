@@ -45,6 +45,7 @@ class Execution(Base):
     __tablename__ = "executions"
 
     id = Column(Integer, primary_key=True, index=True)
+
     workflow_id = Column(
         Integer,
         ForeignKey("workflows.id"),
@@ -63,6 +64,12 @@ class Execution(Base):
         back_populates="executions"
     )
 
+    audit_logs = relationship(
+        "AuditLog",
+        back_populates="execution",
+        cascade="all, delete-orphan"
+    )
+
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -75,11 +82,23 @@ class AuditLog(Base):
         nullable=True
     )
 
+    execution_id = Column(
+        Integer,
+        ForeignKey("executions.id"),
+        nullable=True,
+        index=True
+    )
+
     action = Column(String, nullable=False)
     details = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
     workflow = relationship(
         "Workflow",
+        back_populates="audit_logs"
+    )
+
+    execution = relationship(
+        "Execution",
         back_populates="audit_logs"
     )
