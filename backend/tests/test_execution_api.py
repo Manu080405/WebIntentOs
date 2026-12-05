@@ -167,3 +167,111 @@ def test_same_idempotency_key_returns_existing_execution(monkeypatch):
     assert first_data["execution_id"] == second_data["execution_id"]
     assert first_data["replayed"] is False
     assert second_data["replayed"] is True
+
+
+
+def test_same_key_with_different_request_returns_409(monkeypatch):
+    monkeypatch.setattr(
+        execution_routes,
+        "validate_plan",
+        lambda plan: {"allowed": True, "errors": []},
+    )
+
+    monkeypatch.setattr(
+        execution_routes,
+        "execute_tool",
+        lambda tool_name, parameters=None: {"success": True},
+    )
+
+    workflow_id = create_approved_workflow()
+    headers = {"Idempotency-Key": "conflict-test-001"}
+
+    with TestClient(app) as client:
+        first = client.post(
+            f"/api/v1/executions/{workflow_id}/run",
+            headers=headers,
+        )
+
+        assert first.status_code == 200
+
+        # Change the execution request after the first execution.
+        with TestingSessionLocal() as db:
+            workflow = db.get(Workflow, workflow_id)
+            workflow.plan = {
+                "steps": [
+                    {
+                        "step": 1,
+                        "tool": "fetch_failed_transactions",
+                        "parameters": {
+                            "target_date": "2026-12-05"
+                        },
+                    }
+                ]
+            }
+            db.commit()
+
+        second = client.post(
+            f"/api/v1/executions/{workflow_id}/run",
+            headers=headers,
+        )
+
+    assert second.status_code == 409
+
+    with TestingSessionLocal() as db:
+        executions = db.scalars(
+            select(Execution).where(
+                Execution.workflow_id == workflow_id
+            )
+        ).all()
+
+        assert len(executions) == 1
+
+
+def test_missing_idempotency_key_returns_422():
+    workflow_id = create_approved_workflow()
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/executions/{workflow_id}/run"
+        )
+
+    assert response.status_code == 422
+
+
+def test_different_key_cannot_execute_completed_workflow(monkeypatch):
+    monkeypatch.setattr(
+        execution_routes,
+        "validate_plan",
+        lambda plan: {"allowed": True, "errors": []},
+    )
+
+    monkeypatch.setattr(
+        execution_routes,
+        "execute_tool",
+        lambda tool_name, parameters=None: {"success": True},
+    )
+
+    workflow_id = create_approved_workflow()
+
+    with TestClient(app) as client:
+        first = client.post(
+            f"/api/v1/executions/{workflow_id}/run",
+            headers={"Idempotency-Key": "different-key-001"},
+        )
+
+        second = client.post(
+            f"/api/v1/executions/{workflow_id}/run",
+            headers={"Idempotency-Key": "different-key-002"},
+        )
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+
+    with TestingSessionLocal() as db:
+        executions = db.scalars(
+            select(Execution).where(
+                Execution.workflow_id == workflow_id
+            )
+        ).all()
+
+        assert len(executions) == 1
