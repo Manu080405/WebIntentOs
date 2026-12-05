@@ -1,0 +1,164 @@
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.main import app
+from app.models import Workflow, Execution, WorkflowStep
+from app.routes import executions as execution_routes
+
+
+engine = create_engine(
+    "sqlite://",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+
+TestingSessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+)
+
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+app.dependency_overrides[get_db] = override_get_db
+
+
+def setup_function():
+    Base.metadata.create_all(bind=engine)
+
+
+def teardown_function():
+    Base.metadata.drop_all(bind=engine)
+
+
+def create_approved_workflow():
+    with TestingSessionLocal() as db:
+        workflow = Workflow(
+            objective="Test payment investigation",
+            status="approved",
+            plan={
+                "steps": [
+                    {
+                        "step": 1,
+                        "tool": "fetch_failed_transactions",
+                        "parameters": {
+                            "target_date": "2026-12-04"
+                        },
+                    },
+                    {
+                        "step": 2,
+                        "tool": "analyze_failure_reasons",
+                        "parameters": {
+                            "target_date": "2026-12-04"
+                        },
+                    },
+                ]
+            },
+        )
+
+        db.add(workflow)
+        db.commit()
+        db.refresh(workflow)
+
+        return workflow.id
+
+
+def test_execution_api_completes_workflow(monkeypatch):
+    monkeypatch.setattr(
+        execution_routes,
+        "validate_plan",
+        lambda plan: {"allowed": True, "errors": []},
+    )
+
+    monkeypatch.setattr(
+        execution_routes,
+        "execute_tool",
+        lambda tool_name, parameters=None: {
+            "tool": tool_name,
+            "success": True,
+        },
+    )
+
+    workflow_id = create_approved_workflow()
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/executions/{workflow_id}/run"
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["status"] == "completed"
+    assert data["total_steps"] == 2
+
+    with TestingSessionLocal() as db:
+        workflow = db.get(Workflow, workflow_id)
+
+        executions = db.scalars(
+            select(Execution).where(
+                Execution.workflow_id == workflow_id
+            )
+        ).all()
+
+        assert workflow.status == "completed"
+        assert len(executions) == 1
+        assert executions[0].status == "completed"
+
+        steps = db.scalars(
+            select(WorkflowStep).where(
+                WorkflowStep.execution_id == executions[0].id
+            )
+        ).all()
+
+        assert len(steps) == 2
+        assert all(step.status == "completed" for step in steps)
+
+
+def test_completed_workflow_cannot_execute_again(monkeypatch):
+    monkeypatch.setattr(
+        execution_routes,
+        "validate_plan",
+        lambda plan: {"allowed": True, "errors": []},
+    )
+
+    monkeypatch.setattr(
+        execution_routes,
+        "execute_tool",
+        lambda tool_name, parameters=None: {"success": True},
+    )
+
+    workflow_id = create_approved_workflow()
+
+    with TestClient(app) as client:
+        first = client.post(
+            f"/api/v1/executions/{workflow_id}/run"
+        )
+
+        second = client.post(
+            f"/api/v1/executions/{workflow_id}/run"
+        )
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+
+    with TestingSessionLocal() as db:
+        executions = db.scalars(
+            select(Execution).where(
+                Execution.workflow_id == workflow_id
+            )
+        ).all()
+
+        assert len(executions) == 1

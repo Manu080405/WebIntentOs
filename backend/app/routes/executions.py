@@ -17,11 +17,12 @@ from app.services.executor import (
     get_tool_metadata,
 )
 from app.services.permissions import validate_plan
+from app.services.execution_state import claim_execution
 
 
 router = APIRouter(
     prefix="/executions",
-    tags=["Executions"]
+    tags=["Executions"],
 )
 
 
@@ -38,14 +39,14 @@ def add_audit_log(
     workflow_id: int,
     execution_id: int,
     action: str,
-    details: dict[str, Any] | None = None
+    details: dict[str, Any] | None = None,
 ):
     log = AuditLog(
         workflow_id=workflow_id,
         execution_id=execution_id,
         action=action,
         details=details or {},
-        created_at=utc_now()
+        created_at=utc_now(),
     )
 
     db.add(log)
@@ -86,7 +87,7 @@ def validate_execution_steps(steps: list):
         if not isinstance(step, dict):
             raise HTTPException(
                 status_code=400,
-                detail="Invalid workflow step definition"
+                detail="Invalid workflow step definition",
             )
 
         step_number = step.get("step")
@@ -100,7 +101,7 @@ def validate_execution_steps(steps: list):
         ):
             raise HTTPException(
                 status_code=400,
-                detail="Invalid workflow step number"
+                detail="Invalid workflow step number",
             )
 
         if (
@@ -109,13 +110,16 @@ def validate_execution_steps(steps: list):
         ):
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid tool name in step {step_number}"
+                detail=f"Invalid tool name in step {step_number}",
             )
 
         if not isinstance(parameters, dict):
             raise HTTPException(
                 status_code=400,
-                detail=f"Parameters for step {step_number} must be an object"
+                detail=(
+                    f"Parameters for step {step_number} "
+                    "must be an object"
+                ),
             )
 
         # Confirm that the tool exists in the registry.
@@ -126,10 +130,10 @@ def validate_execution_steps(steps: list):
         except ValueError:
             raise HTTPException(
                 status_code=403,
-                detail=f"Unregistered tool: {tool_name}"
+                detail=f"Unregistered tool: {tool_name}",
             )
 
-        # Validate parameter names before creating execution.
+        # Validate parameter names.
 
         allowed_parameters = set(metadata["parameters"])
         supplied_parameters = set(parameters.keys())
@@ -142,9 +146,11 @@ def validate_execution_steps(steps: list):
             raise HTTPException(
                 status_code=400,
                 detail={
-                    "message": f"Unsupported parameters for {tool_name}",
-                    "parameters": sorted(unsupported_parameters)
-                }
+                    "message": (
+                        f"Unsupported parameters for {tool_name}"
+                    ),
+                    "parameters": sorted(unsupported_parameters),
+                },
             )
 
         step_numbers.append(step_number)
@@ -152,13 +158,13 @@ def validate_execution_steps(steps: list):
         normalized_steps.append({
             "step": step_number,
             "tool": tool_name,
-            "parameters": parameters
+            "parameters": parameters,
         })
 
     if len(step_numbers) != len(set(step_numbers)):
         raise HTTPException(
             status_code=400,
-            detail="Workflow contains duplicate step numbers"
+            detail="Workflow contains duplicate step numbers",
         )
 
     return normalized_steps
@@ -171,7 +177,7 @@ def validate_execution_steps(steps: list):
 @router.post("/{workflow_id}/run")
 def run_workflow(
     workflow_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
 
     # --------------------------------------------------
@@ -185,7 +191,7 @@ def run_workflow(
     if not workflow:
         raise HTTPException(
             status_code=404,
-            detail="Workflow not found"
+            detail="Workflow not found",
         )
 
     # --------------------------------------------------
@@ -195,7 +201,7 @@ def run_workflow(
     if workflow.status != "approved":
         raise HTTPException(
             status_code=409,
-            detail="Workflow must be approved before execution"
+            detail="Workflow must be approved before execution",
         )
 
     # --------------------------------------------------
@@ -205,7 +211,7 @@ def run_workflow(
     if not isinstance(workflow.plan, dict):
         raise HTTPException(
             status_code=400,
-            detail="Workflow has no valid execution plan"
+            detail="Workflow has no valid execution plan",
         )
 
     validation = validate_plan(workflow.plan)
@@ -213,7 +219,7 @@ def run_workflow(
     if not validation["allowed"]:
         raise HTTPException(
             status_code=403,
-            detail=validation["errors"]
+            detail=validation["errors"],
         )
 
     steps = workflow.plan.get("steps")
@@ -221,70 +227,63 @@ def run_workflow(
     if not isinstance(steps, list) or not steps:
         raise HTTPException(
             status_code=400,
-            detail="Workflow contains no executable steps"
+            detail="Workflow contains no executable steps",
         )
 
-    # Validate all operations and parameters
-    # before creating any execution records.
+    # Validate every operation before claiming
+    # the workflow or creating execution records.
 
     steps = validate_execution_steps(steps)
 
     # --------------------------------------------------
-    # 4. CREATE EXECUTION
+    # 4. ATOMIC EXECUTION CLAIM
     # --------------------------------------------------
 
-    execution = Execution(
-        workflow_id=workflow.id,
-        status="running",
-        started_at=utc_now(),
-        results=[]
-    )
+    # Release the read transaction before attempting
+    # the conditional workflow status update.
 
-    db.add(execution)
+    db.rollback()
 
-    workflow.status = "running"
-
-    # Generate execution ID.
-
-    db.flush()
-
-    execution_id = execution.id
-
-    # --------------------------------------------------
-    # 5. CREATE INDEPENDENT STEP RECORDS
-    # --------------------------------------------------
-
-    step_records = []
-
-    for step in steps:
-
-        step_record = WorkflowStep(
-            execution_id=execution_id,
-            step_number=step["step"],
-            tool_name=step["tool"],
-            status="pending",
-            input_data=step["parameters"],
-            output_data=None,
-            error=None
+    try:
+        claimed = claim_execution(
+            db=db,
+            workflow_id=workflow_id,
+            steps=steps,
         )
 
-        db.add(step_record)
-        step_records.append(step_record)
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to create execution.",
+        )
 
-    add_audit_log(
-        db=db,
-        workflow_id=workflow.id,
-        execution_id=execution_id,
-        action="execution_started",
-        details={
-            "total_steps": len(steps)
-        }
-    )
+    # Another request may already have claimed
+    # this workflow.
 
-    db.commit()
+    if claimed is None:
+
+        current_workflow = db.query(Workflow).filter(
+            Workflow.id == workflow_id
+        ).first()
+
+        if current_workflow is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Workflow not found",
+            )
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Workflow has already been claimed "
+                "or is no longer approved."
+            ),
+        )
+
+    execution_id, step_records = claimed
 
     # --------------------------------------------------
-    # 6. EXECUTE EACH STEP
+    # 5. EXECUTE EACH STEP
     # --------------------------------------------------
 
     results = []
@@ -310,8 +309,8 @@ def run_workflow(
             details={
                 "step": step_number,
                 "tool": tool_name,
-                "step_record_id": step_record.id
-            }
+                "step_record_id": step_record.id,
+            },
         )
 
         db.commit()
@@ -324,7 +323,7 @@ def run_workflow(
 
             result = execute_tool(
                 tool_name,
-                parameters=parameters
+                parameters=parameters,
             )
 
             # ------------------------------------------
@@ -340,12 +339,19 @@ def run_workflow(
                 "step": step_number,
                 "tool": tool_name,
                 "status": "completed",
-                "result": result
+                "result": result,
             }
 
             results.append(step_result)
 
-            # Persist execution results.
+            execution = db.query(Execution).filter(
+                Execution.id == execution_id
+            ).first()
+
+            if execution is None:
+                raise RuntimeError(
+                    "Execution record disappeared during execution"
+                )
 
             execution.results = list(results)
 
@@ -357,8 +363,8 @@ def run_workflow(
                 details={
                     "step": step_number,
                     "tool": tool_name,
-                    "step_record_id": step_record.id
-                }
+                    "step_record_id": step_record.id,
+                },
             )
 
             db.commit()
@@ -383,7 +389,7 @@ def run_workflow(
 
             step_record = db.query(WorkflowStep).filter(
                 WorkflowStep.execution_id == execution_id,
-                WorkflowStep.step_number == step_number
+                WorkflowStep.step_number == step_number,
             ).first()
 
             if (
@@ -393,7 +399,10 @@ def run_workflow(
             ):
                 raise HTTPException(
                     status_code=500,
-                    detail="Could not reload execution state after failure"
+                    detail=(
+                        "Could not reload execution state "
+                        "after failure"
+                    ),
                 )
 
             error_message = str(exc)
@@ -406,7 +415,7 @@ def run_workflow(
                 "step": step_number,
                 "tool": tool_name,
                 "status": "failed",
-                "error": error_message
+                "error": error_message,
             }
 
             results.append(step_result)
@@ -427,8 +436,8 @@ def run_workflow(
                     "step": step_number,
                     "tool": tool_name,
                     "step_record_id": step_record.id,
-                    "error": error_message
-                }
+                    "error": error_message,
+                },
             )
 
             add_audit_log(
@@ -438,8 +447,8 @@ def run_workflow(
                 action="execution_failed",
                 details={
                     "failed_step": step_number,
-                    "total_steps": len(steps)
-                }
+                    "total_steps": len(steps),
+                },
             )
 
             db.commit()
@@ -450,11 +459,11 @@ def run_workflow(
                 "status": "failed",
                 "total_steps": len(steps),
                 "results": results,
-                "error": error_message
+                "error": error_message,
             }
 
     # --------------------------------------------------
-    # 7. COMPLETE EXECUTION
+    # 6. COMPLETE EXECUTION
     # --------------------------------------------------
 
     execution = db.query(Execution).filter(
@@ -464,6 +473,12 @@ def run_workflow(
     workflow = db.query(Workflow).filter(
         Workflow.id == workflow_id
     ).first()
+
+    if execution is None or workflow is None:
+        raise HTTPException(
+            status_code=500,
+            detail="Execution records could not be reloaded.",
+        )
 
     execution.results = list(results)
     execution.status = "completed"
@@ -477,8 +492,8 @@ def run_workflow(
         execution_id=execution_id,
         action="execution_completed",
         details={
-            "total_steps": len(results)
-        }
+            "total_steps": len(results),
+        },
     )
 
     db.commit()
@@ -488,7 +503,7 @@ def run_workflow(
         "workflow_id": workflow_id,
         "status": "completed",
         "total_steps": len(results),
-        "results": results
+        "results": results,
     }
 
 
@@ -499,7 +514,7 @@ def run_workflow(
 @router.get("/{execution_id}")
 def get_execution(
     execution_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
 
     execution = db.query(Execution).filter(
@@ -509,7 +524,7 @@ def get_execution(
     if not execution:
         raise HTTPException(
             status_code=404,
-            detail="Execution not found"
+            detail="Execution not found",
         )
 
     return {
@@ -519,7 +534,7 @@ def get_execution(
         "results": execution.results,
         "error": execution.error,
         "started_at": execution.started_at,
-        "completed_at": execution.completed_at
+        "completed_at": execution.completed_at,
     }
 
 
@@ -530,7 +545,7 @@ def get_execution(
 @router.get("/{execution_id}/steps")
 def get_execution_steps(
     execution_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
 
     execution = db.query(Execution).filter(
@@ -540,7 +555,7 @@ def get_execution_steps(
     if not execution:
         raise HTTPException(
             status_code=404,
-            detail="Execution not found"
+            detail="Execution not found",
         )
 
     steps = db.query(WorkflowStep).filter(
@@ -555,7 +570,7 @@ def get_execution_steps(
         "steps": [
             serialize_step(step)
             for step in steps
-        ]
+        ],
     }
 
 
@@ -567,18 +582,18 @@ def get_execution_steps(
 def get_execution_step(
     execution_id: int,
     step_number: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
 
     step = db.query(WorkflowStep).filter(
         WorkflowStep.execution_id == execution_id,
-        WorkflowStep.step_number == step_number
+        WorkflowStep.step_number == step_number,
     ).first()
 
     if not step:
         raise HTTPException(
             status_code=404,
-            detail="Execution step not found"
+            detail="Execution step not found",
         )
 
     return serialize_step(step)
@@ -591,7 +606,7 @@ def get_execution_step(
 @router.get("/{execution_id}/audit")
 def get_execution_audit(
     execution_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
 
     execution = db.query(Execution).filter(
@@ -601,7 +616,7 @@ def get_execution_audit(
     if not execution:
         raise HTTPException(
             status_code=404,
-            detail="Execution not found"
+            detail="Execution not found",
         )
 
     logs = db.query(AuditLog).filter(
@@ -620,8 +635,8 @@ def get_execution_audit(
                 "id": log.id,
                 "action": log.action,
                 "details": log.details,
-                "created_at": log.created_at
+                "created_at": log.created_at,
             }
             for log in logs
-        ]
+        ],
     }
