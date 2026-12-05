@@ -1,84 +1,93 @@
 
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable
+
+from app.services.tool_registry import (
+    TOOL_REGISTRY,
+    get_tool_metadata,
+    validate_tool_parameters,
+)
 
 
 # ======================================================
 # SYNTHETIC PAYMENT DATA
 # ======================================================
 
-# Hackathon demonstration data.
-# Dates are calculated relative to the current date.
+def get_demo_transactions() -> list[dict[str, Any]]:
+    """
+    Generate demonstration transactions relative to the current date.
 
-TODAY = date.today()
-YESTERDAY = TODAY - timedelta(days=1)
+    This avoids stale dates when the application remains running
+    across midnight.
+    """
+    today = date.today()
+    yesterday = today - timedelta(days=1)
 
-TRANSACTIONS = [
-    {
-        "id": "TXN001",
-        "date": TODAY,
-        "status": "failed",
-        "reason": "Insufficient Funds",
-        "amount": 1200
-    },
-    {
-        "id": "TXN002",
-        "date": TODAY,
-        "status": "failed",
-        "reason": "Gateway Timeout",
-        "amount": 2500
-    },
-    {
-        "id": "TXN003",
-        "date": TODAY,
-        "status": "failed",
-        "reason": "Insufficient Funds",
-        "amount": 800
-    },
-    {
-        "id": "TXN004",
-        "date": TODAY,
-        "status": "success",
-        "reason": None,
-        "amount": 3000
-    },
-    {
-        "id": "TXN005",
-        "date": TODAY,
-        "status": "failed",
-        "reason": "Bank Declined",
-        "amount": 1500
-    },
-    {
-        "id": "TXN006",
-        "date": YESTERDAY,
-        "status": "failed",
-        "reason": "Gateway Timeout",
-        "amount": 900
-    },
-    {
-        "id": "TXN007",
-        "date": YESTERDAY,
-        "status": "failed",
-        "reason": "Bank Declined",
-        "amount": 1800
-    },
-    {
-        "id": "TXN008",
-        "date": YESTERDAY,
-        "status": "success",
-        "reason": None,
-        "amount": 2200
-    },
-]
+    return [
+        {
+            "id": "TXN001",
+            "date": today,
+            "status": "failed",
+            "reason": "Insufficient Funds",
+            "amount": 1200,
+        },
+        {
+            "id": "TXN002",
+            "date": today,
+            "status": "failed",
+            "reason": "Gateway Timeout",
+            "amount": 2500,
+        },
+        {
+            "id": "TXN003",
+            "date": today,
+            "status": "failed",
+            "reason": "Insufficient Funds",
+            "amount": 800,
+        },
+        {
+            "id": "TXN004",
+            "date": today,
+            "status": "success",
+            "reason": None,
+            "amount": 3000,
+        },
+        {
+            "id": "TXN005",
+            "date": today,
+            "status": "failed",
+            "reason": "Bank Declined",
+            "amount": 1500,
+        },
+        {
+            "id": "TXN006",
+            "date": yesterday,
+            "status": "failed",
+            "reason": "Gateway Timeout",
+            "amount": 900,
+        },
+        {
+            "id": "TXN007",
+            "date": yesterday,
+            "status": "failed",
+            "reason": "Bank Declined",
+            "amount": 1800,
+        },
+        {
+            "id": "TXN008",
+            "date": yesterday,
+            "status": "success",
+            "reason": None,
+            "amount": 2200,
+        },
+    ]
 
-
-# ======================================================
-# PARAMETER VALIDATION
-# ======================================================
 
 def parse_date(value: Any, parameter_name: str) -> date:
+    if isinstance(value, datetime):
+        raise ValueError(f"{parameter_name} must be a date, not a datetime")
+
     if isinstance(value, date):
         return value
 
@@ -88,7 +97,7 @@ def parse_date(value: Any, parameter_name: str) -> date:
         )
 
     try:
-        return date.fromisoformat(value)
+        return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:
         raise ValueError(
             f"Invalid {parameter_name}. Expected YYYY-MM-DD."
@@ -97,15 +106,20 @@ def parse_date(value: Any, parameter_name: str) -> date:
 
 def validate_parameters(
     parameters: dict | None,
-    allowed_parameters: set[str]
+    allowed_parameters: set[str],
 ) -> dict:
+    """
+    Compatibility helper for existing code that validates parameter names.
+
+    New execution paths should use validate_tool_parameters().
+    """
     if parameters is None:
         return {}
 
     if not isinstance(parameters, dict):
         raise ValueError("Operation parameters must be an object")
 
-    unknown = set(parameters.keys()) - allowed_parameters
+    unknown = set(parameters) - allowed_parameters
 
     if unknown:
         raise ValueError(
@@ -119,10 +133,10 @@ def validate_parameters(
 # DATA ACCESS
 # ======================================================
 
-def get_transactions(target_date: date):
+def get_transactions(target_date: date) -> list[dict[str, Any]]:
     return [
         transaction
-        for transaction in TRANSACTIONS
+        for transaction in get_demo_transactions()
         if transaction["date"] == target_date
     ]
 
@@ -130,7 +144,7 @@ def get_transactions(target_date: date):
 def serialize_transaction(transaction: dict) -> dict:
     return {
         **transaction,
-        "date": transaction["date"].isoformat()
+        "date": transaction["date"].isoformat(),
     }
 
 
@@ -139,8 +153,8 @@ def serialize_transaction(transaction: dict) -> dict:
 # ======================================================
 
 def fetch_failed_transactions(
-    target_date: date | None = None
-):
+    target_date: date | None = None,
+) -> dict:
     target_date = target_date or date.today()
 
     records = [
@@ -158,7 +172,7 @@ def fetch_failed_transactions(
         "transactions": [
             serialize_transaction(transaction)
             for transaction in records
-        ]
+        ],
     }
 
 
@@ -167,8 +181,8 @@ def fetch_failed_transactions(
 # ======================================================
 
 def analyze_failure_reasons(
-    target_date: date | None = None
-):
+    target_date: date | None = None,
+) -> dict:
     target_date = target_date or date.today()
 
     records = [
@@ -192,10 +206,10 @@ def analyze_failure_reasons(
         "top_reasons": [
             {
                 "reason": reason,
-                "count": count
+                "count": count,
             }
             for reason, count in reasons.most_common(3)
-        ]
+        ],
     }
 
 
@@ -205,8 +219,8 @@ def analyze_failure_reasons(
 
 def compare_transactions(
     target_date: date | None = None,
-    comparison_date: date | None = None
-):
+    comparison_date: date | None = None,
+) -> dict:
     target_date = target_date or date.today()
 
     comparison_date = (
@@ -214,12 +228,12 @@ def compare_transactions(
         or target_date - timedelta(days=1)
     )
 
-    today_records = get_transactions(target_date)
+    target_records = get_transactions(target_date)
     comparison_records = get_transactions(comparison_date)
 
-    today_failed = [
+    target_failed = [
         transaction
-        for transaction in today_records
+        for transaction in target_records
         if transaction["status"] == "failed"
     ]
 
@@ -229,44 +243,47 @@ def compare_transactions(
         if transaction["status"] == "failed"
     ]
 
-    today_count = len(today_failed)
+    target_count = len(target_failed)
     comparison_count = len(comparison_failed)
 
-    change = today_count - comparison_count
+    change = target_count - comparison_count
 
     percentage_change = (
         round(change / comparison_count * 100, 2)
-        if comparison_count else None
+        if comparison_count
+        else None
     )
 
-    today_rate = (
-        round(today_count / len(today_records) * 100, 2)
-        if today_records else 0
+    target_rate = (
+        round(target_count / len(target_records) * 100, 2)
+        if target_records
+        else 0
     )
 
     comparison_rate = (
         round(
             len(comparison_failed) / len(comparison_records) * 100,
-            2
+            2,
         )
-        if comparison_records else 0
+        if comparison_records
+        else 0
     )
 
     return {
         "target_date": target_date.isoformat(),
         "comparison_date": comparison_date.isoformat(),
-        "today_failures": today_count,
+        "today_failures": target_count,
         "yesterday_failures": comparison_count,
         "change": change,
         "percentage_change": percentage_change,
-        "today_failure_rate": today_rate,
+        "today_failure_rate": target_rate,
         "yesterday_failure_rate": comparison_rate,
         "today_failed_amount": sum(
-            transaction["amount"] for transaction in today_failed
+            transaction["amount"] for transaction in target_failed
         ),
         "yesterday_failed_amount": sum(
             transaction["amount"] for transaction in comparison_failed
-        )
+        ),
     }
 
 
@@ -276,8 +293,8 @@ def compare_transactions(
 
 def generate_report(
     target_date: date | None = None,
-    comparison_date: date | None = None
-):
+    comparison_date: date | None = None,
+) -> dict:
     target_date = target_date or date.today()
 
     comparison_date = (
@@ -289,7 +306,7 @@ def generate_report(
 
     comparison = compare_transactions(
         target_date,
-        comparison_date
+        comparison_date,
     )
 
     return {
@@ -300,58 +317,25 @@ def generate_report(
             "failed_amount": analysis["failed_amount"],
             "top_failure_reason": (
                 analysis["top_reasons"][0]["reason"]
-                if analysis["top_reasons"] else None
+                if analysis["top_reasons"]
+                else None
             ),
-            "failure_change_percentage": comparison["percentage_change"]
+            "failure_change_percentage": comparison["percentage_change"],
         },
         "analysis": analysis,
-        "comparison": comparison
+        "comparison": comparison,
     }
 
 
 # ======================================================
-# TOOL REGISTRY
+# TOOL HANDLERS
 # ======================================================
 
-TOOL_REGISTRY: dict[str, dict[str, Any]] = {
-
-    "fetch_failed_transactions": {
-        "function": fetch_failed_transactions,
-        "description": "Fetch failed payment transactions",
-        "parameters": {
-            "target_date"
-        },
-        "retry_safe": True
-    },
-
-    "analyze_failure_reasons": {
-        "function": analyze_failure_reasons,
-        "description": "Identify common payment failure reasons",
-        "parameters": {
-            "target_date"
-        },
-        "retry_safe": True
-    },
-
-    "compare_transactions": {
-        "function": compare_transactions,
-        "description": "Compare payment transactions across dates",
-        "parameters": {
-            "target_date",
-            "comparison_date"
-        },
-        "retry_safe": True
-    },
-
-    "generate_report": {
-        "function": generate_report,
-        "description": "Generate a payment investigation report",
-        "parameters": {
-            "target_date",
-            "comparison_date"
-        },
-        "retry_safe": True
-    }
+TOOL_HANDLERS: dict[str, Callable[..., Any]] = {
+    "fetch_failed_transactions": fetch_failed_transactions,
+    "analyze_failure_reasons": analyze_failure_reasons,
+    "compare_transactions": compare_transactions,
+    "generate_report": generate_report,
 }
 
 
@@ -361,38 +345,36 @@ TOOL_REGISTRY: dict[str, dict[str, Any]] = {
 
 def execute_tool(
     tool_name: str,
-    parameters: dict | None = None
-):
-    tool = TOOL_REGISTRY.get(tool_name)
+    parameters: dict | None = None,
+) -> Any:
+    # Registry check: the tool must be registered.
+    if tool_name not in TOOL_REGISTRY:
+        raise ValueError(f"Unknown or unauthorized tool: {tool_name}")
 
-    if tool is None:
-        raise ValueError(
-            f"Unknown tool: {tool_name}"
+    # Implementation check: registered tools must have a handler.
+    handler = TOOL_HANDLERS.get(tool_name)
+
+    if handler is None:
+        raise RuntimeError(
+            f"Registered tool has no implementation: {tool_name}"
         )
 
-    validated_parameters = validate_parameters(
+    # Validate parameter names and types against the central schema.
+    validated_parameters = validate_tool_parameters(
+        tool_name,
         parameters,
-        tool["parameters"]
     )
 
+    # Convert validated date strings into Python date objects.
     parsed_parameters = {}
 
     for key, value in validated_parameters.items():
-        if key in {"target_date", "comparison_date"}:
+        if value is None:
+            continue
+
+        if TOOL_REGISTRY[tool_name]["parameters"][key]["type"] == "date":
             parsed_parameters[key] = parse_date(value, key)
+        else:
+            parsed_parameters[key] = value
 
-    return tool["function"](**parsed_parameters)
-
-
-def get_tool_metadata(tool_name: str):
-    tool = TOOL_REGISTRY.get(tool_name)
-
-    if tool is None:
-        raise ValueError(f"Unknown tool: {tool_name}")
-
-    return {
-        "name": tool_name,
-        "description": tool["description"],
-        "parameters": sorted(tool["parameters"]),
-        "retry_safe": tool["retry_safe"]
-    }
+    return handler(**parsed_parameters)

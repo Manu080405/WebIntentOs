@@ -18,36 +18,54 @@ class IntentRequest(BaseModel):
 @router.post("/")
 def submit_intent(
     request: IntentRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
+    # 1. Generate workflow plan
     plan = create_plan(request.objective)
 
     if plan["status"] != "planned":
         raise HTTPException(
             status_code=422,
-            detail=plan["message"]
+            detail=plan.get(
+                "message",
+                "Unable to generate a valid workflow.",
+            ),
         )
 
+    # 2. Validate the complete plan
     validation = validate_plan(plan)
 
     if not validation["allowed"]:
         raise HTTPException(
             status_code=403,
-            detail=validation["errors"]
+            detail=validation["errors"],
         )
 
+    # 3. Persist the complete workflow, including parameters
     workflow = Workflow(
         objective=request.objective,
         status="pending_approval",
-        plan=plan
+        plan=plan,
     )
 
-    db.add(workflow)
-    db.commit()
-    db.refresh(workflow)
+    try:
+        db.add(workflow)
+        db.commit()
+        db.refresh(workflow)
 
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to save workflow.",
+        )
+
+    # 4. Return planner information and structured steps
     return {
         "workflow_id": workflow.id,
         "status": workflow.status,
-        "plan": workflow.plan
+        "planner": plan.get("planner", "unknown"),
+        "total_steps": plan.get("total_steps", 0),
+        "steps": plan.get("steps", []),
+        "plan": workflow.plan,
     }
