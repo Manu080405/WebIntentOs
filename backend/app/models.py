@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     JSON,
     UniqueConstraint,
+    Index,
 )
 from sqlalchemy.orm import relationship
 
@@ -32,18 +33,27 @@ class Workflow(Base):
     executions = relationship(
         "Execution",
         back_populates="workflow",
-        cascade="all, delete-orphan"
+        cascade="all, delete-orphan",
     )
 
     audit_logs = relationship(
         "AuditLog",
         back_populates="workflow",
-        cascade="all, delete-orphan"
+        cascade="all, delete-orphan",
     )
 
 
 class Execution(Base):
     __tablename__ = "executions"
+
+    __table_args__ = (
+        Index(
+            "uq_execution_workflow_idempotency_key",
+            "workflow_id",
+            "idempotency_key",
+            unique=True,
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 
@@ -51,8 +61,12 @@ class Execution(Base):
         Integer,
         ForeignKey("workflows.id"),
         nullable=False,
-        index=True
+        index=True,
     )
+
+    # Nullable to preserve existing execution records.
+    idempotency_key = Column(String(255), nullable=True)
+    request_hash = Column(String(64), nullable=True)
 
     status = Column(String, default="pending", nullable=False)
     results = Column(JSON, nullable=True)
@@ -63,20 +77,20 @@ class Execution(Base):
 
     workflow = relationship(
         "Workflow",
-        back_populates="executions"
+        back_populates="executions",
     )
 
     steps = relationship(
         "WorkflowStep",
         back_populates="execution",
         cascade="all, delete-orphan",
-        order_by="WorkflowStep.step_number"
+        order_by="WorkflowStep.step_number",
     )
 
     audit_logs = relationship(
         "AuditLog",
         back_populates="execution",
-        cascade="all, delete-orphan"
+        cascade="all, delete-orphan",
     )
 
 
@@ -87,7 +101,7 @@ class WorkflowStep(Base):
         UniqueConstraint(
             "execution_id",
             "step_number",
-            name="uq_execution_step_number"
+            name="uq_execution_step_number",
         ),
     )
 
@@ -97,33 +111,25 @@ class WorkflowStep(Base):
         Integer,
         ForeignKey("executions.id"),
         nullable=False,
-        index=True
+        index=True,
     )
 
     step_number = Column(Integer, nullable=False)
     tool_name = Column(String, nullable=False)
 
-    status = Column(
-        String,
-        default="pending",
-        nullable=False
-    )
+    status = Column(String, default="pending", nullable=False)
 
     input_data = Column(JSON, nullable=True)
     output_data = Column(JSON, nullable=True)
     error = Column(Text, nullable=True)
 
-    created_at = Column(
-        DateTime(timezone=True),
-        default=utc_now
-    )
-
+    created_at = Column(DateTime(timezone=True), default=utc_now)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
     execution = relationship(
         "Execution",
-        back_populates="steps"
+        back_populates="steps",
     )
 
 
@@ -136,30 +142,27 @@ class AuditLog(Base):
         Integer,
         ForeignKey("workflows.id"),
         nullable=True,
-        index=True
+        index=True,
     )
 
     execution_id = Column(
         Integer,
         ForeignKey("executions.id"),
         nullable=True,
-        index=True
+        index=True,
     )
 
     action = Column(String, nullable=False)
     details = Column(JSON, nullable=True)
 
-    created_at = Column(
-        DateTime(timezone=True),
-        default=utc_now
-    )
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     workflow = relationship(
         "Workflow",
-        back_populates="audit_logs"
+        back_populates="audit_logs",
     )
 
     execution = relationship(
         "Execution",
-        back_populates="audit_logs"
+        back_populates="audit_logs",
     )

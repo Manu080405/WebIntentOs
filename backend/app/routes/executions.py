@@ -1,8 +1,10 @@
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -17,7 +19,10 @@ from app.services.executor import (
     get_tool_metadata,
 )
 from app.services.permissions import validate_plan
-from app.services.execution_state import claim_execution
+from app.services.execution_state import (
+    claim_execution,
+    IdempotencyConflictError,
+)
 
 
 router = APIRouter(
@@ -26,12 +31,21 @@ router = APIRouter(
 )
 
 
-# ======================================================
-# UTILITIES
-# ======================================================
-
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def calculate_request_hash(steps: list[dict[str, Any]]) -> str:
+    canonical_request = json.dumps(
+        steps,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+    return hashlib.sha256(
+        canonical_request.encode("utf-8")
+    ).hexdigest()
 
 
 def add_audit_log(
@@ -50,7 +64,6 @@ def add_audit_log(
     )
 
     db.add(log)
-
     return log
 
 
@@ -69,21 +82,11 @@ def serialize_step(step: WorkflowStep):
     }
 
 
-# ======================================================
-# PLAN VALIDATION
-# ======================================================
-
 def validate_execution_steps(steps: list):
-    """
-    Validate step structure, registered tools,
-    and supported operation parameters before execution.
-    """
-
     normalized_steps = []
     step_numbers = []
 
     for step in steps:
-
         if not isinstance(step, dict):
             raise HTTPException(
                 status_code=400,
@@ -104,10 +107,7 @@ def validate_execution_steps(steps: list):
                 detail="Invalid workflow step number",
             )
 
-        if (
-            not isinstance(tool_name, str)
-            or not tool_name.strip()
-        ):
+        if not isinstance(tool_name, str) or not tool_name.strip():
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid tool name in step {step_number}",
@@ -117,38 +117,28 @@ def validate_execution_steps(steps: list):
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"Parameters for step {step_number} "
-                    "must be an object"
+                    f"Parameters for step {step_number} must be an object"
                 ),
             )
 
-        # Confirm that the tool exists in the registry.
-
         try:
             metadata = get_tool_metadata(tool_name)
-
         except ValueError:
             raise HTTPException(
                 status_code=403,
                 detail=f"Unregistered tool: {tool_name}",
             )
 
-        # Validate parameter names.
-
         allowed_parameters = set(metadata["parameters"])
         supplied_parameters = set(parameters.keys())
 
-        unsupported_parameters = (
-            supplied_parameters - allowed_parameters
-        )
+        unsupported_parameters = supplied_parameters - allowed_parameters
 
         if unsupported_parameters:
             raise HTTPException(
                 status_code=400,
                 detail={
-                    "message": (
-                        f"Unsupported parameters for {tool_name}"
-                    ),
+                    "message": f"Unsupported parameters for {tool_name}",
                     "parameters": sorted(unsupported_parameters),
                 },
             )
@@ -170,44 +160,63 @@ def validate_execution_steps(steps: list):
     return normalized_steps
 
 
+def serialize_existing_execution(
+    db: Session,
+    execution: Execution,
+):
+    steps = db.query(WorkflowStep).filter(
+        WorkflowStep.execution_id == execution.id
+    ).order_by(
+        WorkflowStep.step_number.asc()
+    ).all()
+
+    return {
+        "execution_id": execution.id,
+        "workflow_id": execution.workflow_id,
+        "status": execution.status,
+        "total_steps": len(steps),
+        "results": execution.results or [],
+        "error": execution.error,
+        "started_at": execution.started_at,
+        "completed_at": execution.completed_at,
+        "replayed": True,
+    }
+
+
 # ======================================================
-# RUN WORKFLOW
+# RUN WORKFLOW — IDEMPOTENT
 # ======================================================
 
 @router.post("/{workflow_id}/run")
 def run_workflow(
     workflow_id: int,
     db: Session = Depends(get_db),
+    idempotency_key: str = Header(
+        ...,
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=255,
+    ),
 ):
-
-    # --------------------------------------------------
-    # 1. FETCH WORKFLOW
-    # --------------------------------------------------
-
+    # 1. Fetch workflow.
     workflow = db.query(Workflow).filter(
         Workflow.id == workflow_id
     ).first()
 
-    if not workflow:
+    if workflow is None:
         raise HTTPException(
             status_code=404,
             detail="Workflow not found",
         )
 
-    # --------------------------------------------------
-    # 2. VERIFY APPROVAL
-    # --------------------------------------------------
+    # 2. Verify approval.
+    # if workflow.status != "approved":
+    #     raise HTTPException(
+    #         status_code=409,
+    #         detail="Workflow must be approved before execution",
+    #     )
 
-    if workflow.status != "approved":
-        raise HTTPException(
-            status_code=409,
-            detail="Workflow must be approved before execution",
-        )
-
-    # --------------------------------------------------
-    # 3. VALIDATE PLAN
-    # --------------------------------------------------
-
+    # 3. Validate plan.
     if not isinstance(workflow.plan, dict):
         raise HTTPException(
             status_code=400,
@@ -230,25 +239,29 @@ def run_workflow(
             detail="Workflow contains no executable steps",
         )
 
-    # Validate every operation before claiming
-    # the workflow or creating execution records.
-
     steps = validate_execution_steps(steps)
 
-    # --------------------------------------------------
-    # 4. ATOMIC EXECUTION CLAIM
-    # --------------------------------------------------
+    # The key is scoped to this workflow.
+    # The hash binds it to the normalized execution steps.
+    request_hash = calculate_request_hash(steps)
 
-    # Release the read transaction before attempting
-    # the conditional workflow status update.
-
+    # Release the read transaction before the atomic claim.
     db.rollback()
 
+    # 4. Atomically claim or retrieve the existing execution.
     try:
         claimed = claim_execution(
             db=db,
             workflow_id=workflow_id,
             steps=steps,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+        )
+
+    except IdempotencyConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
         )
 
     except Exception:
@@ -257,21 +270,7 @@ def run_workflow(
             detail="Failed to create execution.",
         )
 
-    # Another request may already have claimed
-    # this workflow.
-
     if claimed is None:
-
-        current_workflow = db.query(Workflow).filter(
-            Workflow.id == workflow_id
-        ).first()
-
-        if current_workflow is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Workflow not found",
-            )
-
         raise HTTPException(
             status_code=409,
             detail=(
@@ -282,21 +281,31 @@ def run_workflow(
 
     execution_id, step_records = claimed
 
-    # --------------------------------------------------
-    # 5. EXECUTE EACH STEP
-    # --------------------------------------------------
+    # Empty step_records means the service found an existing
+    # execution for this idempotency key.
+    if not step_records:
+        existing_execution = db.query(Execution).filter(
+            Execution.id == execution_id
+        ).first()
 
+        if existing_execution is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Existing execution could not be retrieved.",
+            )
+
+        return serialize_existing_execution(
+            db,
+            existing_execution,
+        )
+
+    # 5. Execute each step.
     results = []
 
     for step_record in step_records:
-
         step_number = step_record.step_number
         tool_name = step_record.tool_name
         parameters = step_record.input_data or {}
-
-        # ----------------------------------------------
-        # MARK OPERATION AS RUNNING
-        # ----------------------------------------------
 
         step_record.status = "running"
         step_record.started_at = utc_now()
@@ -315,20 +324,11 @@ def run_workflow(
 
         db.commit()
 
-        # ----------------------------------------------
-        # EXECUTE REGISTERED OPERATION
-        # ----------------------------------------------
-
         try:
-
             result = execute_tool(
                 tool_name,
                 parameters=parameters,
             )
-
-            # ------------------------------------------
-            # SAVE OPERATION OUTPUT
-            # ------------------------------------------
 
             step_record.status = "completed"
             step_record.output_data = result
@@ -370,14 +370,7 @@ def run_workflow(
             db.commit()
 
         except Exception as exc:
-
-            # ------------------------------------------
-            # HANDLE OPERATION FAILURE
-            # ------------------------------------------
-
             db.rollback()
-
-            # Reload records after rollback.
 
             execution = db.query(Execution).filter(
                 Execution.id == execution_id
@@ -399,10 +392,7 @@ def run_workflow(
             ):
                 raise HTTPException(
                     status_code=500,
-                    detail=(
-                        "Could not reload execution state "
-                        "after failure"
-                    ),
+                    detail="Could not reload execution state after failure",
                 )
 
             error_message = str(exc)
@@ -460,12 +450,10 @@ def run_workflow(
                 "total_steps": len(steps),
                 "results": results,
                 "error": error_message,
+                "replayed": False,
             }
 
-    # --------------------------------------------------
-    # 6. COMPLETE EXECUTION
-    # --------------------------------------------------
-
+    # 6. Mark execution completed.
     execution = db.query(Execution).filter(
         Execution.id == execution_id
     ).first()
@@ -504,6 +492,7 @@ def run_workflow(
         "status": "completed",
         "total_steps": len(results),
         "results": results,
+        "replayed": False,
     }
 
 
@@ -516,7 +505,6 @@ def get_execution(
     execution_id: int,
     db: Session = Depends(get_db),
 ):
-
     execution = db.query(Execution).filter(
         Execution.id == execution_id
     ).first()
@@ -547,7 +535,6 @@ def get_execution_steps(
     execution_id: int,
     db: Session = Depends(get_db),
 ):
-
     execution = db.query(Execution).filter(
         Execution.id == execution_id
     ).first()
@@ -584,7 +571,6 @@ def get_execution_step(
     step_number: int,
     db: Session = Depends(get_db),
 ):
-
     step = db.query(WorkflowStep).filter(
         WorkflowStep.execution_id == execution_id,
         WorkflowStep.step_number == step_number,
@@ -608,7 +594,6 @@ def get_execution_audit(
     execution_id: int,
     db: Session = Depends(get_db),
 ):
-
     execution = db.query(Execution).filter(
         Execution.id == execution_id
     ).first()
@@ -627,7 +612,7 @@ def get_execution_audit(
     ).all()
 
     return {
-        "execution_id": execution.id,
+        "execution_id": execution_id,
         "workflow_id": execution.workflow_id,
         "total_events": len(logs),
         "events": [

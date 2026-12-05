@@ -94,7 +94,8 @@ def test_execution_api_completes_workflow(monkeypatch):
 
     with TestClient(app) as client:
         response = client.post(
-            f"/api/v1/executions/{workflow_id}/run"
+            f"/api/v1/executions/{workflow_id}/run",
+            headers={"Idempotency-Key": "test-execution-success-001"},
         )
 
     assert response.status_code == 200
@@ -127,7 +128,7 @@ def test_execution_api_completes_workflow(monkeypatch):
         assert all(step.status == "completed" for step in steps)
 
 
-def test_completed_workflow_cannot_execute_again(monkeypatch):
+def test_same_idempotency_key_returns_existing_execution(monkeypatch):
     monkeypatch.setattr(
         execution_routes,
         "validate_plan",
@@ -142,23 +143,27 @@ def test_completed_workflow_cannot_execute_again(monkeypatch):
 
     workflow_id = create_approved_workflow()
 
+    headers = {
+        "Idempotency-Key": "test-idempotency-replay-001"
+    }
+
     with TestClient(app) as client:
         first = client.post(
-            f"/api/v1/executions/{workflow_id}/run"
+            f"/api/v1/executions/{workflow_id}/run",
+            headers=headers,
         )
 
         second = client.post(
-            f"/api/v1/executions/{workflow_id}/run"
+            f"/api/v1/executions/{workflow_id}/run",
+            headers=headers,
         )
 
     assert first.status_code == 200
-    assert second.status_code == 409
+    assert second.status_code == 200
 
-    with TestingSessionLocal() as db:
-        executions = db.scalars(
-            select(Execution).where(
-                Execution.workflow_id == workflow_id
-            )
-        ).all()
+    first_data = first.json()
+    second_data = second.json()
 
-        assert len(executions) == 1
+    assert first_data["execution_id"] == second_data["execution_id"]
+    assert first_data["replayed"] is False
+    assert second_data["replayed"] is True
