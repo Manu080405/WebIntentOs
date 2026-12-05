@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     JSON,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -49,7 +50,8 @@ class Execution(Base):
     workflow_id = Column(
         Integer,
         ForeignKey("workflows.id"),
-        nullable=False
+        nullable=False,
+        index=True
     )
 
     status = Column(String, default="pending", nullable=False)
@@ -64,10 +66,64 @@ class Execution(Base):
         back_populates="executions"
     )
 
+    steps = relationship(
+        "WorkflowStep",
+        back_populates="execution",
+        cascade="all, delete-orphan",
+        order_by="WorkflowStep.step_number"
+    )
+
     audit_logs = relationship(
         "AuditLog",
         back_populates="execution",
         cascade="all, delete-orphan"
+    )
+
+
+class WorkflowStep(Base):
+    __tablename__ = "workflow_steps"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_id",
+            "step_number",
+            name="uq_execution_step_number"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    execution_id = Column(
+        Integer,
+        ForeignKey("executions.id"),
+        nullable=False,
+        index=True
+    )
+
+    step_number = Column(Integer, nullable=False)
+    tool_name = Column(String, nullable=False)
+
+    status = Column(
+        String,
+        default="pending",
+        nullable=False
+    )
+
+    input_data = Column(JSON, nullable=True)
+    output_data = Column(JSON, nullable=True)
+    error = Column(Text, nullable=True)
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=utc_now
+    )
+
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    execution = relationship(
+        "Execution",
+        back_populates="steps"
     )
 
 
@@ -79,7 +135,8 @@ class AuditLog(Base):
     workflow_id = Column(
         Integer,
         ForeignKey("workflows.id"),
-        nullable=True
+        nullable=True,
+        index=True
     )
 
     execution_id = Column(
@@ -91,7 +148,11 @@ class AuditLog(Base):
 
     action = Column(String, nullable=False)
     details = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=utc_now
+    )
 
     workflow = relationship(
         "Workflow",
