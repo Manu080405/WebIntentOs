@@ -83,7 +83,7 @@ export default function Sidebar() {
 
       {/* Bottom section */}
       <div className="mt-auto">
-        <div className="mb-5 flex items-center gap-2.5 rounded-lg border border-[#e5e9e3] bg-white px-3.5 py-3">
+        {/* <div className="mb-5 flex items-center gap-2.5 rounded-lg border border-[#e5e9e3] bg-white px-3.5 py-3">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#6da27a] opacity-20" />
             <span className="relative h-2 w-2 rounded-full bg-[#57956e]" />
@@ -94,9 +94,9 @@ export default function Sidebar() {
           <span className="ml-auto text-[9px] font-semibold tracking-wide text-[#8ba18e]">
             LIVE
           </span>
-        </div>
+        </div> */}
 
-        <div className="flex items-center gap-3 border-t border-[#e7e9e5] px-1 pt-5">
+        {/* <div className="flex items-center gap-3 border-t border-[#e7e9e5] px-1 pt-5">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#e7ebe5] text-[14px] font-semibold text-[#45624b]">
             W
           </div>
@@ -111,7 +111,7 @@ export default function Sidebar() {
           </div>
 
           <div className="ml-auto h-1.5 w-1.5 rounded-full bg-[#78a583]" />
-        </div>
+        </div> */}
       </div>
     </aside>
   );
