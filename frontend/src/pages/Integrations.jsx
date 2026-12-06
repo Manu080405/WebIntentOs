@@ -7,6 +7,10 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  Plug,
+  ShieldCheck,
+  Server,
+  ArrowUpRight,
 } from "lucide-react";
 import { api } from "../services/api";
 
@@ -44,6 +48,8 @@ export default function Integrations() {
       detail: status?.razorpay?.configured
         ? "Test Mode credentials configured"
         : "Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in the backend",
+      category: "PAYMENTS",
+      accent: "bg-[#edf3f7] text-[#527b96]",
     },
     {
       name: "Slack",
@@ -54,81 +60,210 @@ export default function Integrations() {
       detail: status?.slack?.configured
         ? "Bot token configured"
         : "Set SLACK_BOT_TOKEN on the backend",
+      category: "COMMUNICATION",
+      accent: "bg-[#f2eef6] text-[#806a99]",
     },
   ];
 
+  const configuredCount = cards.filter(card => card.configured).length;
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold">
-          Application integrations
-        </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Provider credentials stay on the backend. The browser receives
-          configuration status only.
-        </p>
+    <div className="mx-auto w-full max-w-[1200px] space-y-8 pb-10">
+      {/* Heading */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <div className="mb-3 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[1.7px] text-[#78917d]">
+            <Plug size={13} />
+            Connections
+          </div>
+
+          <h2 className="text-[27px] font-semibold tracking-[-1px] text-[#263329]">
+            Application integrations
+          </h2>
+
+          <p className="mt-2 max-w-[570px] text-[13px] leading-relaxed text-[#858e84]">
+            Manage the availability of external services connected to your execution environment.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 self-start rounded-md border border-[#e1e8e0] bg-[#f4f7f2] px-3 py-2 text-[10px] font-medium text-[#607665]">
+          <ShieldCheck size={14} />
+          Backend-managed credentials
+        </div>
       </div>
 
+      {/* Overview */}
+      <section className="grid gap-4 sm:grid-cols-2">
+        <div className="flex items-center gap-4 border-y border-[#e5e9e3] py-5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#edf3ed] text-[#638269]">
+            <Plug size={20} />
+          </div>
+          <div>
+            <p className="text-[11px] font-medium text-[#8d968b]">
+              Available integrations
+            </p>
+            <p className="mt-1 text-[23px] font-semibold tracking-[-0.7px] text-[#344137]">
+              {cards.length}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4 border-y border-[#e5e9e3] py-5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#edf3ed] text-[#638269]">
+            <CheckCircle2 size={20} />
+          </div>
+          <div>
+            <p className="text-[11px] font-medium text-[#8d968b]">
+              Configured providers
+            </p>
+            <p className="mt-1 text-[23px] font-semibold tracking-[-0.7px] text-[#344137]">
+              {loading ? "—" : `${configuredCount} / ${cards.length}`}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Loading */}
       {loading && (
-        <p className="flex items-center gap-2 text-sm text-slate-400">
-          <Loader2 className="animate-spin" size={15} />
-          Checking integration configuration…
-        </p>
+        <div className="flex items-center gap-3 rounded-lg border border-[#e2e8e0] bg-white px-4 py-4">
+          <Loader2 size={17} className="animate-spin text-[#66856c]" />
+          <div>
+            <p className="text-[12px] font-semibold text-[#455347]">
+              Checking integration configuration
+            </p>
+            <p className="mt-1 text-[11px] text-[#929a90]">
+              Retrieving provider availability from the backend.
+            </p>
+          </div>
+        </div>
       )}
 
+      {/* Error */}
       {error && (
-        <p className="flex items-center gap-2 text-sm text-red-300">
-          <AlertCircle size={15} />
-          {error}
-        </p>
+        <div className="flex items-start gap-3 rounded-lg border border-[#efd9d4] bg-[#fff8f6] p-4">
+          <AlertCircle size={17} className="mt-0.5 shrink-0 text-[#b45e4d]" />
+          <div>
+            <p className="text-[12px] font-semibold text-[#984b3d]">
+              Integration status unavailable
+            </p>
+            <p className="mt-1 text-[12px] text-[#a46e63]">{error}</p>
+          </div>
+        </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        {cards.map(
-          ({ name, description, icon: Icon, configured, detail }) => (
-            <div
-              key={name}
-              className="rounded-xl border border-[#292d3b] bg-[#10131b] p-5"
-            >
-              <div className="flex items-start justify-between">
-                <div className="grid h-11 w-11 place-items-center rounded-xl bg-violet-500/10 text-violet-400">
-                  <Icon size={21} />
+      {/* Integration list */}
+      <section>
+        <div className="mb-5 flex items-end justify-between">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[#303c32]">
+              Connected services
+            </h3>
+            <p className="mt-1 text-[11px] text-[#929a90]">
+              Provider configuration and availability
+            </p>
+          </div>
+          <span className="text-[10px] font-medium text-[#929a90]">
+            {cards.length} PROVIDERS
+          </span>
+        </div>
+
+        <div className="space-y-3">
+          {cards.map(
+            ({ name, description, icon: Icon, configured, detail, category, accent }) => (
+              <div
+                key={name}
+                className="overflow-hidden rounded-xl border border-[#e2e8e0] bg-white transition-colors hover:border-[#cdd9cc]"
+              >
+                <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-start sm:p-6">
+                  {/* Provider icon */}
+                  <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${accent}`}>
+                    <Icon size={23} strokeWidth={1.7} />
+                  </div>
+
+                  {/* Provider information */}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-[15px] font-semibold text-[#303c32]">
+                        {name}
+                      </h4>
+
+                      <span className="rounded border border-[#e8ebe5] bg-[#f8faf7] px-2 py-0.5 text-[9px] font-semibold tracking-[1px] text-[#899388]">
+                        {category}
+                      </span>
+                    </div>
+
+                    <p className="mt-2 max-w-[620px] text-[12px] leading-[1.8] text-[#818b80]">
+                      {description}
+                    </p>
+
+                    {/* Configuration detail */}
+                    <div className="mt-4 flex items-start gap-2.5 border-t border-[#edf0eb] pt-4">
+                      {configured ? (
+                        <CheckCircle2
+                          size={15}
+                          className="mt-0.5 shrink-0 text-[#64856a]"
+                        />
+                      ) : (
+                        <Lock
+                          size={14}
+                          className="mt-0.5 shrink-0 text-[#a28a5a]"
+                        />
+                      )}
+
+                      <div>
+                        <p className={`text-[11px] font-semibold ${
+                          configured ? "text-[#5c7b61]" : "text-[#8d805f]"
+                        }`}>
+                          {configured
+                            ? "Credentials configured"
+                            : "Configuration required"}
+                        </p>
+                        <p className="mt-1 break-words text-[11px] leading-[1.7] text-[#929a90]">
+                          {detail}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Status */}
+                  <div className="flex shrink-0 items-center sm:justify-end">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[10px] font-semibold ${
+                        configured
+                          ? "border-[#dce9dc] bg-[#edf5ed] text-[#527a59]"
+                          : "border-[#eee5d2] bg-[#faf5e9] text-[#92783e]"
+                      }`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${
+                        configured ? "bg-[#6d9973]" : "bg-[#b79b59]"
+                      }`} />
+                      {configured ? "Configured" : "Not configured"}
+                    </span>
+                  </div>
                 </div>
-
-                <span
-                  className={`rounded-full px-2.5 py-1 text-[10px] ${
-                    configured
-                      ? "bg-emerald-500/10 text-emerald-400"
-                      : "bg-amber-500/10 text-amber-300"
-                  }`}
-                >
-                  {configured ? "Configured" : "Not configured"}
-                </span>
               </div>
+            )
+          )}
+        </div>
+      </section>
 
-              <h3 className="mt-5 text-sm font-semibold">
-                {name}
-              </h3>
+      {/* Security information */}
+      <section className="flex flex-col gap-4 border-t border-[#e5e9e3] pt-6 sm:flex-row sm:items-start">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#edf3ed] text-[#66846b]">
+          <Server size={19} />
+        </div>
 
-              <p className="mt-2 min-h-10 text-xs leading-5 text-slate-500">
-                {description}
-              </p>
-
-              <div className="mt-4 flex items-center gap-2 border-t border-[#252936] pt-4 text-xs text-slate-500">
-                {configured ? (
-                  <CheckCircle2
-                    size={14}
-                    className="text-emerald-400"
-                  />
-                ) : (
-                  <Lock size={13} />
-                )}
-                {detail}
-              </div>
-            </div>
-          )
-        )}
-      </div>
+        <div>
+          <h3 className="text-[13px] font-semibold text-[#3b493d]">
+            Credential security
+          </h3>
+          <p className="mt-1.5 max-w-[680px] text-[11px] leading-[1.9] text-[#899388]">
+            Provider credentials remain on the backend. The browser receives
+            configuration status only, keeping sensitive integration secrets
+            outside the client application.
+          </p>
+        </div>
+      </section>
     </div>
   );
 }

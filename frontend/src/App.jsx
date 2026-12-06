@@ -1,4 +1,3 @@
-
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { api, setAuthToken } from "./services/api";
@@ -31,7 +30,11 @@ function AppLayout({ onLogout }) {
       <Sidebar />
 
       <main className="main-area">
-        <Header title={title} subtitle={subtitle} onLogout={onLogout} />
+        <Header
+          title={title}
+          subtitle={subtitle}
+          onLogout={onLogout}
+        />
 
         <div className="page-content">
           <Routes>
@@ -48,16 +51,29 @@ function AppLayout({ onLogout }) {
 }
 
 export default function App() {
-  const [authenticated, setAuthenticated] = useState(Boolean(sessionStorage.getItem("webintentos_access_token")));
-  const logout = () => { setAuthToken(null); setAuthenticated(false); };
+  const [authenticated, setAuthenticated] = useState(
+    Boolean(sessionStorage.getItem("webintentos_access_token"))
+  );
+
+  const logout = () => {
+    setAuthToken(null);
+    setAuthenticated(false);
+  };
+
   useEffect(() => {
     if (!authenticated) return;
+
     api.getMe().catch(() => {
       setAuthToken(null);
       setAuthenticated(false);
     });
   }, [authenticated]);
+
   return authenticated ? (
-    <BrowserRouter><AppLayout onLogout={logout} /></BrowserRouter>
-  ) : <Auth onAuthenticated={() => setAuthenticated(true)} />;
+    <BrowserRouter>
+      <AppLayout onLogout={logout} />
+    </BrowserRouter>
+  ) : (
+    <Auth onAuthenticated={() => setAuthenticated(true)} />
+  );
 }
