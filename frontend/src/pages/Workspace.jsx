@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Sparkles, Send, CheckCircle2, Circle, ShieldCheck,
   Play, Loader2, AlertCircle, Workflow
@@ -72,10 +72,33 @@ export default function Workspace() {
       setWorkflow(old => ({ ...old, status: result.status }));
     } catch (err) {
       setError(err.message);
+      if (err.status === 503) setExecutionIdempotencyKey(null);
     } finally {
       setLoading("");
     }
   };
+  useEffect(() => {
+    if (!execution?.execution_id || !["queued", "running"].includes(execution.status)) return undefined;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const latest = await api.getExecution(execution.execution_id);
+        if (cancelled) return;
+        setExecution(latest);
+        if (["completed", "failed", "cancelled"].includes(latest.status)) {
+          setWorkflow(old => old ? { ...old, status: latest.status } : old);
+          return;
+        }
+      } catch (err) {
+        if (!cancelled) setError(err.message);
+      }
+      if (!cancelled) pollTimer = window.setTimeout(poll, 1500);
+    };
+    let pollTimer = window.setTimeout(poll, 800);
+    return () => { cancelled = true; window.clearTimeout(pollTimer); };
+  }, [execution?.execution_id, execution?.status]);
+
   const busy = Boolean(loading);
 
   return (
@@ -161,6 +184,7 @@ export default function Workspace() {
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium">{step.description}</p>
                   <p className="mt-1 text-xs text-slate-500">{step.tool}</p>
+                  {step.requires_approval && <p className="mt-2 text-[10px] font-medium text-amber-300">External side effect · approval required</p>}
                 </div>
                 <Circle size={15} className="mt-1 shrink-0 text-slate-600" />
               </div>
@@ -209,7 +233,7 @@ export default function Workspace() {
         <section className="space-y-4 rounded-xl border border-[#292d3b] bg-[#10131b] p-5">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold">Execution results</h3>
-            <span className={`text-xs ${execution.status === "completed" ? "text-emerald-400" : "text-red-400"}`}>
+            <span className={`text-xs ${execution.status === "completed" ? "text-emerald-400" : ["queued", "running"].includes(execution.status) ? "text-amber-300" : "text-red-400"}`}>
               {execution.status}
             </span>
           </div>
@@ -218,18 +242,18 @@ export default function Workspace() {
             Execution ID: {execution.execution_id}
           </p>
 
-          {execution.results?.map(result => (
+          {(execution.steps?.length ? execution.steps : execution.results || []).map(result => (
             <div key={result.step} className="rounded-lg border border-[#252936] p-4">
               <div className="flex items-center gap-2">
                 {result.status === "completed"
                   ? <CheckCircle2 size={16} className="text-emerald-400" />
-                  : <AlertCircle size={16} className="text-red-400" />}
+                  : ["queued", "pending", "running"].includes(result.status)
+                    ? <Loader2 size={16} className="animate-spin text-amber-300" />
+                    : <AlertCircle size={16} className="text-red-400" />}
                 <span className="text-sm font-medium">{result.tool}</span>
                 <span className="ml-auto text-xs text-slate-500">{result.status}</span>
               </div>
-              <pre className="mt-3 overflow-x-auto whitespace-pre-wrap text-xs leading-5 text-slate-400">
-                {JSON.stringify(result.result ?? result.error, null, 2)}
-              </pre>
+              {(result.result || result.output || result.error) && <pre className="mt-3 overflow-x-auto whitespace-pre-wrap text-xs leading-5 text-slate-400">{JSON.stringify(result.result ?? result.output ?? result.error, null, 2)}</pre>}
             </div>
           ))}
         </section>

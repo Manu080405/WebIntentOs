@@ -113,3 +113,16 @@ def test_dependency_graph_with_independent_branch():
     ordered = topological_sort(steps)
 
     assert [step["step"] for step in ordered] == [1, 2, 3, 4]
+
+
+def test_output_reference_requires_declared_dependency():
+    from app.services.permissions import validate_plan
+    plan = {
+        "steps": [
+            {"step": 1, "tool": "generate_report", "parameters": {}, "depends_on": []},
+            {"step": 2, "tool": "slack_send_notification", "parameters": {"channel": "C123", "text": "{{step:1.title}}"}, "depends_on": []},
+        ]
+    }
+    result = validate_plan(plan)
+    assert result["allowed"] is False
+    assert any("requires that step to be listed" in error for error in result["errors"])

@@ -26,6 +26,8 @@ from app.services.execution_state import (
     claim_execution,
     IdempotencyConflictError,
 )
+from app.services.queueing import enqueue_execution
+from app.services.auth import get_current_user
 
 
 router = APIRouter(
@@ -223,10 +225,12 @@ def run_workflow(
         min_length=1,
         max_length=255,
     ),
+    current_user = Depends(get_current_user),
 ):
     # 1. Load workflow.
     workflow = db.query(Workflow).filter(
-        Workflow.id == workflow_id
+        Workflow.id == workflow_id,
+        Workflow.owner_id == current_user.id,
     ).first()
 
     if workflow is None:
@@ -325,298 +329,61 @@ def run_workflow(
             existing_execution,
         )
 
-    # Map dependency status using stable step numbers.
-    step_statuses = {}
+    # 5. Persist queue state before dispatch. The atomic approved->running
+    # claim above still prevents a second request from claiming this workflow.
+    execution = db.query(Execution).filter(Execution.id == execution_id).first()
+    if execution is not None:
+        execution.status = "queued"
+    workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
+    if workflow is not None:
+        workflow.status = "queued"
+    db.commit()
 
-    results = []
-
-    # 5. Execute in topological order.
-    for planned_step in ordered_steps:
-        step_number = planned_step["step"]
-        dependencies = planned_step["depends_on"]
-
-        step_record = db.query(WorkflowStep).filter(
-            WorkflowStep.execution_id == execution_id,
-            WorkflowStep.step_number == step_number,
-        ).first()
-
-        if step_record is None:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Execution step {step_number} could not be loaded.",
-            )
-
-        tool_name = step_record.tool_name
-        parameters = step_record.input_data or {}
-
-        # --------------------------------------------------
-        # Check prerequisite completion.
-        # --------------------------------------------------
-
-        unsuccessful_dependencies = [
-            dependency
-            for dependency in dependencies
-            if step_statuses.get(dependency) != "completed"
-        ]
-
-        if unsuccessful_dependencies:
-            reason = (
-                "Blocked because prerequisite steps did not complete: "
-                + ", ".join(map(str, unsuccessful_dependencies))
-            )
-
-            step_record.status = "blocked"
-            step_record.error = reason
-            step_record.completed_at = utc_now()
-
-            step_statuses[step_number] = "blocked"
-
-            step_result = {
-                "step": step_number,
-                "tool": tool_name,
-                "status": "blocked",
-                "dependencies": dependencies,
-                "error": reason,
-            }
-
-            results.append(step_result)
-
-            execution = db.query(Execution).filter(
-                Execution.id == execution_id
-            ).first()
-
-            execution.results = list(results)
-
-            add_audit_log(
-                db=db,
-                workflow_id=workflow_id,
-                execution_id=execution_id,
-                action="operation_blocked",
-                details={
-                    "step": step_number,
-                    "tool": tool_name,
-                    "dependencies": dependencies,
-                    "unsuccessful_dependencies": unsuccessful_dependencies,
-                },
-            )
-
-            db.commit()
-            continue
-
-        # --------------------------------------------------
-        # Start operation.
-        # --------------------------------------------------
-
-        step_record.status = "running"
-        step_record.started_at = utc_now()
-
+    # The worker reloads all trusted plan/step data from the database.
+    try:
+        job = enqueue_execution(execution_id)
+    except Exception as exc:
+        execution = db.query(Execution).filter(Execution.id == execution_id).first()
+        workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
+        if execution is not None:
+            execution.status = "failed"
+            execution.error = f"Unable to enqueue execution: {str(exc)[:1000]}"
+            execution.completed_at = utc_now()
+        if workflow is not None:
+            workflow.status = "approved"
         add_audit_log(
             db=db,
             workflow_id=workflow_id,
             execution_id=execution_id,
-            action="operation_started",
-            details={
-                "step": step_number,
-                "tool": tool_name,
-                "dependencies": dependencies,
-                "step_record_id": step_record.id,
-            },
+            action="execution_enqueue_failed",
+            details={"error": str(exc)[:1000]},
         )
-
         db.commit()
-
-        try:
-            result = execute_tool(
-                tool_name,
-                parameters=parameters,
-            )
-
-            step_record.status = "completed"
-            step_record.output_data = result
-            step_record.error = None
-            step_record.completed_at = utc_now()
-
-            step_statuses[step_number] = "completed"
-
-            step_result = {
-                "step": step_number,
-                "tool": tool_name,
-                "status": "completed",
-                "dependencies": dependencies,
-                "result": result,
-            }
-
-            results.append(step_result)
-
-            execution = db.query(Execution).filter(
-                Execution.id == execution_id
-            ).first()
-
-            execution.results = list(results)
-
-            add_audit_log(
-                db=db,
-                workflow_id=workflow_id,
-                execution_id=execution_id,
-                action="operation_completed",
-                details={
-                    "step": step_number,
-                    "tool": tool_name,
-                    "step_record_id": step_record.id,
-                },
-            )
-
-            db.commit()
-
-        except Exception as exc:
-            db.rollback()
-
-            execution = db.query(Execution).filter(
-                Execution.id == execution_id
-            ).first()
-
-            workflow = db.query(Workflow).filter(
-                Workflow.id == workflow_id
-            ).first()
-
-            step_record = db.query(WorkflowStep).filter(
-                WorkflowStep.execution_id == execution_id,
-                WorkflowStep.step_number == step_number,
-            ).first()
-
-            if (
-                execution is None
-                or workflow is None
-                or step_record is None
-            ):
-                raise HTTPException(
-                    status_code=500,
-                    detail="Could not reload execution state after failure.",
-                )
-
-            error_message = str(exc)
-
-            step_record.status = "failed"
-            step_record.error = error_message
-            step_record.completed_at = utc_now()
-
-            step_statuses[step_number] = "failed"
-
-            step_result = {
-                "step": step_number,
-                "tool": tool_name,
-                "status": "failed",
-                "dependencies": dependencies,
-                "error": error_message,
-            }
-
-            results.append(step_result)
-
-            execution.results = list(results)
-            execution.error = error_message
-
-            add_audit_log(
-                db=db,
-                workflow_id=workflow_id,
-                execution_id=execution_id,
-                action="operation_failed",
-                details={
-                    "step": step_number,
-                    "tool": tool_name,
-                    "step_record_id": step_record.id,
-                    "error": error_message,
-                },
-            )
-
-            db.commit()
-
-            # Do not stop here.
-            # Independent branches may still execute.
-
-    # --------------------------------------------------
-    # 6. Determine final execution state.
-    # --------------------------------------------------
-
-    execution = db.query(Execution).filter(
-        Execution.id == execution_id
-    ).first()
-
-    workflow = db.query(Workflow).filter(
-        Workflow.id == workflow_id
-    ).first()
-
-    if execution is None or workflow is None:
         raise HTTPException(
-            status_code=500,
-            detail="Execution records could not be reloaded.",
+            status_code=503,
+            detail="Execution queue is unavailable. Check the database connection and retry with a new idempotency key.",
         )
 
-    failed_steps = [
-        step_number
-        for step_number, status in step_statuses.items()
-        if status == "failed"
-    ]
-
-    blocked_steps = [
-        step_number
-        for step_number, status in step_statuses.items()
-        if status == "blocked"
-    ]
-
-    if failed_steps or blocked_steps:
-        execution.status = "failed"
-        workflow.status = "failed"
-
-        if failed_steps:
-            execution.error = (
-                f"Execution failed at steps: {failed_steps}. "
-                f"Blocked steps: {blocked_steps}."
-            )
-        else:
-            execution.error = (
-                f"Execution contains blocked steps: {blocked_steps}."
-            )
-
-        final_action = "execution_failed"
-
-    else:
-        execution.status = "completed"
-        workflow.status = "completed"
-        execution.error = None
-
-        final_action = "execution_completed"
-
-    execution.results = list(results)
-    execution.completed_at = utc_now()
-
+    execution = db.query(Execution).filter(Execution.id == execution_id).first()
     add_audit_log(
         db=db,
         workflow_id=workflow_id,
         execution_id=execution_id,
-        action=final_action,
-        details={
-            "total_steps": len(ordered_steps),
-            "completed_steps": sum(
-                1 for status in step_statuses.values()
-                if status == "completed"
-            ),
-            "failed_steps": failed_steps,
-            "blocked_steps": blocked_steps,
-        },
+        action="execution_queued",
+        details={"queue_job_id": job.id, "total_steps": len(ordered_steps)},
     )
-
     db.commit()
 
     return {
         "execution_id": execution_id,
         "workflow_id": workflow_id,
-        "status": execution.status,
+        "status": "queued",
         "total_steps": len(ordered_steps),
-        "results": results,
-        "error": execution.error,
+        "results": [],
+        "error": None,
+        "queue_job_id": job.id,
         "replayed": False,
     }
-
 
 # ======================================================
 # GET EXECUTION DETAILS
@@ -626,9 +393,11 @@ def run_workflow(
 def get_execution(
     execution_id: int,
     db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
 ):
-    execution = db.query(Execution).filter(
-        Execution.id == execution_id
+    execution = db.query(Execution).join(Workflow).filter(
+        Execution.id == execution_id,
+        Workflow.owner_id == current_user.id,
     ).first()
 
     if not execution:
@@ -637,11 +406,17 @@ def get_execution(
             detail="Execution not found",
         )
 
+    steps = db.query(WorkflowStep).filter(
+        WorkflowStep.execution_id == execution_id
+    ).order_by(WorkflowStep.step_number.asc()).all()
+
     return {
         "execution_id": execution.id,
         "workflow_id": execution.workflow_id,
         "status": execution.status,
-        "results": execution.results,
+        "total_steps": len(steps),
+        "results": execution.results or [],
+        "steps": [serialize_step(step) for step in steps],
         "error": execution.error,
         "started_at": execution.started_at,
         "completed_at": execution.completed_at,
@@ -656,9 +431,11 @@ def get_execution(
 def get_execution_steps(
     execution_id: int,
     db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
 ):
-    execution = db.query(Execution).filter(
-        Execution.id == execution_id
+    execution = db.query(Execution).join(Workflow).filter(
+        Execution.id == execution_id,
+        Workflow.owner_id == current_user.id,
     ).first()
 
     if not execution:
@@ -692,10 +469,12 @@ def get_execution_step(
     execution_id: int,
     step_number: int,
     db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
 ):
-    step = db.query(WorkflowStep).filter(
+    step = db.query(WorkflowStep).join(Execution).join(Workflow).filter(
         WorkflowStep.execution_id == execution_id,
         WorkflowStep.step_number == step_number,
+        Workflow.owner_id == current_user.id,
     ).first()
 
     if not step:
@@ -715,9 +494,11 @@ def get_execution_step(
 def get_execution_audit(
     execution_id: int,
     db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
 ):
-    execution = db.query(Execution).filter(
-        Execution.id == execution_id
+    execution = db.query(Execution).join(Workflow).filter(
+        Execution.id == execution_id,
+        Workflow.owner_id == current_user.id,
     ).first()
 
     if not execution:

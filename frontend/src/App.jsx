@@ -1,5 +1,8 @@
 
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { api, setAuthToken } from "./services/api";
+import Auth from "./pages/Auth";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 
@@ -19,7 +22,7 @@ const pageInfo = {
   "/integrations": ["Integrations", "Manage connected application capabilities."],
 };
 
-function AppLayout() {
+function AppLayout({ onLogout }) {
   const location = useLocation();
   const [title, subtitle] = pageInfo[location.pathname] || pageInfo["/"];
 
@@ -28,7 +31,7 @@ function AppLayout() {
       <Sidebar />
 
       <main className="main-area">
-        <Header title={title} subtitle={subtitle} />
+        <Header title={title} subtitle={subtitle} onLogout={onLogout} />
 
         <div className="page-content">
           <Routes>
@@ -45,9 +48,16 @@ function AppLayout() {
 }
 
 export default function App() {
-  return (
-    <BrowserRouter>
-      <AppLayout />
-    </BrowserRouter>
-  );
+  const [authenticated, setAuthenticated] = useState(Boolean(sessionStorage.getItem("webintentos_access_token")));
+  const logout = () => { setAuthToken(null); setAuthenticated(false); };
+  useEffect(() => {
+    if (!authenticated) return;
+    api.getMe().catch(() => {
+      setAuthToken(null);
+      setAuthenticated(false);
+    });
+  }, [authenticated]);
+  return authenticated ? (
+    <BrowserRouter><AppLayout onLogout={logout} /></BrowserRouter>
+  ) : <Auth onAuthenticated={() => setAuthenticated(true)} />;
 }

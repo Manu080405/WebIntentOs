@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Column,
     Integer,
+    Boolean,
     String,
     Text,
     DateTime,
@@ -25,6 +26,7 @@ class Workflow(Base):
     __tablename__ = "workflows"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, nullable=True, index=True)
     objective = Column(Text, nullable=False)
     status = Column(String, default="pending", nullable=False)
     plan = Column(JSON, nullable=True)
@@ -172,3 +174,36 @@ class AuditLog(Base):
         "Execution",
         back_populates="audit_logs",
     )
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(320), nullable=False, unique=True, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(32), nullable=False, default="member")
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+
+
+class BackgroundJob(Base):
+    """Persistent queue record for one workflow execution."""
+    __tablename__ = "background_jobs"
+    __table_args__ = (
+        UniqueConstraint("execution_id", name="uq_background_job_execution"),
+        Index("ix_background_jobs_status_available", "status", "available_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    execution_id = Column(Integer, ForeignKey("executions.id", ondelete="CASCADE"), nullable=False)
+    status = Column(String(24), nullable=False, default="queued", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    available_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    worker_id = Column(String(128), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now)

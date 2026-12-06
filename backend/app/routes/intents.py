@@ -4,7 +4,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Workflow
+from app.models import Workflow, User, AuditLog
+from app.services.auth import get_current_user
 from app.services.planner import create_plan
 from app.services.permissions import validate_plan
 
@@ -19,6 +20,7 @@ class IntentRequest(BaseModel):
 def submit_intent(
     request: IntentRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     # 1. Generate workflow plan
     plan = create_plan(request.objective)
@@ -43,6 +45,7 @@ def submit_intent(
 
     # 3. Persist the complete workflow, including parameters
     workflow = Workflow(
+        owner_id=current_user.id,
         objective=request.objective,
         status="pending_approval",
         plan=plan,
@@ -50,6 +53,12 @@ def submit_intent(
 
     try:
         db.add(workflow)
+        db.flush()
+        db.add(AuditLog(
+            workflow_id=workflow.id,
+            action="workflow_created",
+            details={"actor_user_id": current_user.id, "planner": plan.get("planner", "unknown")},
+        ))
         db.commit()
         db.refresh(workflow)
 

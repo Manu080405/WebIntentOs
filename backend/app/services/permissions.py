@@ -1,5 +1,6 @@
 
 from typing import Any
+import re
 
 
 MAX_PLAN_STEPS = 10
@@ -191,6 +192,38 @@ def validate_plan(plan: dict[str, Any]) -> dict[str, Any]:
                 errors.append(
                     f"Step {step_number}: dependency {dependency} "
                     "does not exist"
+                )
+
+    # Output references are restricted to explicitly declared dependencies.
+    reference_pattern = re.compile(r"\{\{step:(\d+)(?:\.[A-Za-z0-9_.]+)?\}\}")
+
+    def collect_references(value):
+        if isinstance(value, dict):
+            for child in value.values():
+                yield from collect_references(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from collect_references(child)
+        elif isinstance(value, str):
+            for match in reference_pattern.finditer(value):
+                yield int(match.group(1))
+
+    for index, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            continue
+        step_number = step.get("step", index)
+        dependencies = step.get("depends_on", [])
+        if not isinstance(dependencies, list):
+            continue
+        for reference in collect_references(step.get("parameters", {})):
+            if reference not in dependencies:
+                errors.append(
+                    f"Step {step_number}: output reference to step {reference} "
+                    "requires that step to be listed in depends_on"
+                )
+            if reference not in step_map:
+                errors.append(
+                    f"Step {step_number}: output reference points to missing step {reference}"
                 )
 
     if errors:

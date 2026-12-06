@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Search, RefreshCw, Activity, AlertCircle } from "lucide-react";
 import { api } from "../services/api";
 
@@ -8,6 +8,25 @@ export default function Executions() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!data?.execution_id || !["queued", "running"].includes(data.status)) return undefined;
+    let cancelled = false;
+    let timer;
+    const poll = async () => {
+      try {
+        const latest = await api.getExecution(data.execution_id);
+        if (cancelled) return;
+        setData(latest);
+        if (["completed", "failed", "cancelled"].includes(latest.status)) return;
+      } catch (err) {
+        if (!cancelled) setError(err.message);
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 1500);
+    };
+    timer = window.setTimeout(poll, 800);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [data?.execution_id, data?.status]);
 
   const fetchExecution = async () => {
     setLoading(true);
@@ -52,13 +71,13 @@ export default function Executions() {
           </div>
 
           <div className="mt-5 space-y-3">
-            {data.results?.map(step => (
+            {(data.steps?.length ? data.steps : data.results || []).map(step => (
               <div key={step.step} className="flex items-center justify-between gap-3 rounded-lg border border-[#252936] p-4">
                 <div>
                   <p className="text-sm font-medium">{step.tool}</p>
                   <p className="mt-1 text-xs text-slate-500">Step {step.step}</p>
                 </div>
-                <span className="text-xs text-slate-400">{step.status}</span>
+                <span className={`text-xs ${step.status === "completed" ? "text-emerald-400" : ["queued", "pending", "running"].includes(step.status) ? "text-amber-300" : "text-red-300"}`}>{step.status}</span>
               </div>
             ))}
           </div>

@@ -1,7 +1,7 @@
 
-import { Bell, Search, Command } from "lucide-react";
+import { Bell, Search, LogOut } from "lucide-react";
 
-export default function Header({ title, subtitle }) {
+export default function Header({ title, subtitle, onLogout }) {
   return (
     <header className="topbar">
       <div>
@@ -21,6 +21,9 @@ export default function Header({ title, subtitle }) {
 
         <button className="icon-button" aria-label="Notifications">
           <Bell size={18} />
+        </button>
+        <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={onLogout}>
+          <LogOut size={18} />
         </button>
       </div>
     </header>
